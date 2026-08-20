@@ -144,3 +144,14 @@ describe('README GitHub Pages guidance', () => {
     assert.match(readme, /require-secret/);
   });
 });
+
+describe('Railway Brave MCP', () => {
+  it('documents the Gallery MCP URL Server as the /mcp endpoint', () => {
+    const readme = read('README.md');
+    assert.match(readme, /up\.railway\.app\/mcp/);
+    assert.match(readme, /BRAVE_API_KEY/);
+    assert.match(readme, /Settings → Networking/);
+    assert.equal(exists('start.mjs'), true);
+    assert.equal(exists('railway.toml'), true);
+  });
+});

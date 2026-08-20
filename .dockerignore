@@ -1,0 +1,10 @@
+.git
+.gitignore
+node_modules
+tests
+*.md
+.nojekyll
+SKILL.md
+scripts
+.env
+.env.*

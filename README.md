@@ -1,78 +1,171 @@
 # Web Search
 
-**Agent Skill** en JavaScript para [AI Edge Gallery](https://github.com/google-ai-edge/gallery), diseñada para funcionar con **Gemma 4**.
+Servidor **MCP de Brave Search** para [AI Edge Gallery](https://github.com/google-ai-edge/gallery) (Gemma 4), desplegado en [Railway](https://railway.com).
 
-Este repositorio **es** la carpeta de la Skill. Cuando GitHub Pages esté publicado, en AI Edge Gallery debes importar **la URL de Pages de esta carpeta**, no la URL del repositorio de GitHub ni un enlace de `raw.githubusercontent.com`.
+La Skill JS que vive en GitHub Pages **no puede llamar a Brave desde el WebView**: la API de Brave no envía CORS. Gallery habla con MCP remotos por **Streamable HTTP**, no por SSE. Por eso este repo arranca el paquete oficial [`@brave/brave-search-mcp-server`](https://www.npmjs.com/package/@brave/brave-search-mcp-server) en HTTP, escuchando en `0.0.0.0` y en el `PORT` de Railway.
 
-## Qué hace esta Skill
+## MCP URL Server (lo que pegas en Gallery)
 
-Da a Gemma una búsqueda web en vivo mediante la [Brave Search API](https://api.search.brave.com/). Gemma decide cuándo la búsqueda aporta valor. La Skill no sustituye al modelo.
+Cuando el servicio esté publicado, el valor de **MCP URL Server** es:
 
-Sirve para:
+```text
+https://<tu-servicio>.up.railway.app/mcp
+```
 
-- Hechos actuales, versiones, changelogs y «qué pasó hoy»
-- Verificación e investigación de fuentes
-- Documentación oficial
-- Conceptos de programación que el modelo no conoce con suficiente confianza (`middleware`, `async/await`, `WebAssembly`, `foreign key`, `useEffect`, `fetch()`, `event loop`, Node.js LTS, etc.)
+Ejemplo de forma (el subdominio lo genera Railway):
 
-**No** es una regla del tipo «busca absolutamente todo en Internet». Si Gemma ya puede responder con confianza usando conocimiento interno, no debe llamar a la herramienta.
+```text
+https://web-search-production-xxxx.up.railway.app/mcp
+```
 
-## Arquitectura
+Comprueba primero el healthcheck (debe devolver `{"message":"pong"}`):
+
+```text
+https://<tu-servicio>.up.railway.app/ping
+```
+
+- Pega **`…/mcp`**, no la raíz del dominio ni `/sse` ni `/ping`.
+- AI Edge Gallery usa `StreamableHttpClientTransport`. El servidor oficial de Brave expone exactamente `/mcp`.
+- La API key de Brave **no** va en esa URL. Queda en Railway como `BRAVE_API_KEY`.
+- Cualquiera con la URL pública `/mcp` puede gastar tu cuota de Brave. Trátala como un secreto.
+
+### En AI Edge Gallery
+
+1. Abre **MCP** / **Add MCP server** (o el campo **MCP URL Server**).
+2. Pega `https://<tu-servicio>.up.railway.app/mcp`.
+3. Deja auth vacío salvo que más adelante envuelvas el servidor con un header propio.
+4. Gemma debería ver herramientas como `brave_web_search`, `brave_news_search` y `brave_llm_context`.
+
+## Desplegar en Railway
+
+Documentación de Railway para un MCP remoto: [Build and Deploy Your Own MCP Server](https://docs.railway.com/guides/mcp-server). Pasos concretos para este repo:
+
+### 1. API key de Brave
+
+1. Crea una cuenta en [Brave Search API](https://brave.com/search/api/).
+2. Genera la key en [api-dashboard.search.brave.com/app/keys](https://api-dashboard.search.brave.com/app/keys).
+3. No la subas al git ni la pongas en el chat con Gemma.
+
+### 2. Desde GitHub (recomendado)
+
+1. Haz merge de esta rama a `main` (o conecta la rama en Railway).
+2. En [railway.com](https://railway.com) → **New project** → **GitHub Repo** → `Narizaico-code/Web-Search`.
+3. Railway detecta Node y construye con [Railpack](https://docs.railway.com/builds/railpack). El comando de arranque es `npm start` (`node start.mjs`).
+4. En el servicio, **Variables**:
+
+   | Variable | Valor |
+   | --- | --- |
+   | `BRAVE_API_KEY` | tu subscription token de Brave |
+   | `BRAVE_MCP_TRANSPORT` | `http` (el wrapper también lo fuerza) |
+   | `BRAVE_MCP_HOST` | `0.0.0.0` (si no, el proceso solo escucha en 127.0.0.1 y Railway no recibe tráfico) |
+
+   Railway inyecta `PORT` solo. `start.mjs` lo copia a `BRAVE_MCP_PORT`.
+
+5. **Settings → Networking → Public Networking → Generate Domain**.
+6. El **MCP URL Server** es `https://<dominio-generado>/mcp`.
+
+`railway.toml` ya define healthcheck en `/ping` y reinicio ante fallos.
+
+### 3. Desde la CLI
+
+```bash
+npm i -g @railway/cli
+railway login
+railway init
+railway variable set BRAVE_API_KEY=YOUR_KEY
+railway variable set BRAVE_MCP_TRANSPORT=http
+railway variable set BRAVE_MCP_HOST=0.0.0.0
+railway up
+railway domain
+```
+
+La URL que devuelve `railway domain` es la raíz HTTPS. Añade `/mcp` antes de pegarla en Gallery.
+
+### 4. Comprobar el despliegue
+
+```bash
+curl -sS https://<dominio>/ping
+# {"message":"pong"}
+```
+
+Un `initialize` MCP (Streamable HTTP) se parece a:
+
+```bash
+curl -sS https://<dominio>/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"healthcheck","version":"0.0.0"}}}'
+```
+
+Si `/ping` responde y `initialize` no es 404, Gallery puede usar esa URL.
+
+## Por qué no basta la Skill JS
+
+```
+Skill JS (GitHub Pages)
+  → WebView llama a api.search.brave.com
+  → Brave no envía Access-Control-Allow-Origin
+  → fetch() falla (CORS / Failed to fetch)
+
+MCP en Railway
+  → Gallery POST a https://…/mcp (Streamable HTTP)
+  → el servidor (Node) llama a Brave con BRAVE_API_KEY
+  → no hay CORS de navegador
+```
+
+La Skill JS del repo sigue ahí por si Gallery corrige CORS o inyectas un proxy propio. Para uso real ahora, usa el MCP.
+
+## Arquitectura MCP
 
 ```
 Usuario
-  → Gemma 4
-  → Gemma decide si una búsqueda web aporta valor
-  → AI Edge Gallery carga esta Skill (SKILL.md)
-  → SKILL.md indica a Gemma que use run_js
-  → Gallery ejecuta scripts/index.html en un WebView oculto
-  → index.html recibe {query, ...} y el secret
-  → JavaScript hace fetch() a Brave Search API
-  → Los resultados se limpian y se devuelven como JSON
-  → Gallery entrega el resultado a Gemma
-  → Gemma responde al usuario
+  → Gemma 4 en AI Edge Gallery
+  → Gallery MCP client (Streamable HTTP)
+  → https://<railway>/mcp
+  → @brave/brave-search-mcp-server
+  → Brave Search API (BRAVE_API_KEY en el servidor)
+  → resultado a Gemma
 ```
 
-Esto sigue el modelo actual de JS Skills de AI Edge Gallery:
+Herramientas habilitadas por defecto:
 
-- Carpeta de Skill con `SKILL.md` + `scripts/index.html`
-- `window['ai_edge_gallery_get_result'] = async (data, secret) => { ... }`
-- Éxito: `{ "result": "<json string>" }`
-- Error: `{ "error": "<mensaje seguro>" }`
-- API keys con `metadata.require-secret`, nunca a través del prompt del modelo
+- `brave_web_search`
+- `brave_news_search`
+- `brave_llm_context`
 
-La herramienta `run_js` de Gallery espera que `result` sea un **string**. Por eso esta Skill serializa el payload de búsqueda como JSON dentro de `result`.
+Cámbialas con `BRAVE_MCP_ENABLED_TOOLS` (nombres separados por espacios).
 
 ## Estructura del repositorio
 
 ```text
 Web-Search/
-├── SKILL.md              # Frontmatter + instrucciones para Gemma
+├── start.mjs             # Wrapper: PORT → HTTP 0.0.0.0 + /mcp
+├── package.json
+├── railway.toml          # Railpack, npm start, healthcheck /ping
+├── Dockerfile            # Alternativa de contenedor
+├── SKILL.md              # Skill JS opcional (Gallery)
 ├── README.md
 ├── .nojekyll             # Impide que GitHub Pages convierta SKILL.md en HTML
 ├── .gitignore
 ├── scripts/
-│   ├── index.html        # Punto de entrada de Gallery
-│   └── brave-search.js   # Cliente de Brave Search
+│   ├── index.html
+│   └── brave-search.js
 └── tests/
-    ├── brave-search.test.js
-    └── skill-structure.test.js
 ```
 
 ## Brave Search API
 
-- Endpoint: `GET https://api.search.brave.com/res/v1/web/search`
-- Cabecera de autenticación: `X-Subscription-Token`
-- Parámetro de consulta: `q`
-- Parámetros opcionales que usa esta Skill: `count`, `country`, `search_lang`, `freshness`, `text_decorations=false`, `extra_snippets` (consultas de programación)
-
-Documentación: [Brave Web Search](https://api-dashboard.search.brave.com/app/documentation/web-search/query) y la [skill oficial de Brave](https://github.com/brave/brave-search-skills/blob/main/skills/web-search/SKILL.md).
+- Endpoint que usa el MCP: APIs oficiales de Brave (web, news, LLM context)
+- La Skill JS, si la usas, llama a `GET https://api.search.brave.com/res/v1/web/search` con `X-Subscription-Token`
+- Documentación: [Brave Web Search](https://api-dashboard.search.brave.com/app/documentation/web-search/query) y el [servidor MCP oficial](https://github.com/brave/brave-search-mcp-server)
 
 Obtén una API key en [https://api.search.brave.com/](https://api.search.brave.com/).
 
 El código nunca hardcodea la clave. Tampoco aparece en `SKILL.md`, en este README, en una URL, en logs ni en el JSON que vuelve a Gemma.
 
 ## Cómo funciona `require-secret`
+
+Solo aplica a la **Skill JS**, no al MCP de Railway.
 
 `SKILL.md` declara:
 
@@ -92,6 +185,12 @@ El modelo nunca ve el token. No lo pegues en el chat.
 
 ## AI Edge Gallery Installation
 
+### MCP (recomendado)
+
+Pega el **MCP URL Server**: `https://<tu-servicio>.up.railway.app/mcp`.
+
+### Skill JS (alternativa, limitada por CORS)
+
 Edge Gallery necesita la **URL de hosting de la carpeta de la Skill**, no la URL del repositorio.
 
 Usuario de GitHub verificado para este repo: [Narizaico-code](https://github.com/Narizaico-code). Tras publicar GitHub Pages desde la raíz del repositorio, la URL de la Skill es:
@@ -108,7 +207,7 @@ https://narizaico-code.github.io/Web-Search/SKILL.md
 
 Si esa URL muestra el contenido crudo de `SKILL.md`, usa la URL de la carpeta (sin el sufijo `SKILL.md`) en la app.
 
-### En la app
+### En la app (Skill JS)
 
 1. Abre **Agent Skills** con Gemma 4 (u otro modelo on-device compatible).
 2. Abre el Skill Manager (chip **Skills**).
@@ -197,16 +296,22 @@ Noticias / versión actual:
 
 ## Limitaciones
 
-- Necesita una API key de Brave Search y red en el dispositivo.
-- Devuelve snippets, no descarga páginas completas.
-- No inventa resultados si Brave no devuelve ninguno.
-- `count` está limitado a 20 por Brave.
-- Gemma on-device solo ve el JSON compacto que devuelve el script.
-- Brave Search **no** envía cabeceras CORS en `api.search.brave.com` (OPTIONS responde 405; GET no incluye `Access-Control-Allow-Origin`). Un `fetch()` desde el WebView puede fallar incluso con una key válida. Es una limitación de la API de Brave, no un header que falte en esta Skill. Si Gallery registra un error CORS o «Failed to fetch», consulta Troubleshooting.
+- El MCP necesita `BRAVE_API_KEY` en Railway y un dominio público.
+- La URL `/mcp` es un endpoint HTTP sin autenticación por defecto (el servidor oficial de Brave no exige Bearer). Trátala como secreta.
+- Devuelve snippets / contexto de Brave, no descarga páginas completas.
+- `count` está limitado por Brave.
+- La Skill JS necesita una API key de Brave Search y red en el dispositivo.
+- Brave Search **no** envía cabeceras CORS en `api.search.brave.com` (OPTIONS responde 405; GET no incluye `Access-Control-Allow-Origin`). Un `fetch()` desde el WebView puede fallar incluso con una key válida. Es una limitación de la API de Brave, no un header que falte en esta Skill. Si Gallery registra un error CORS o «Failed to fetch», usa el MCP de Railway.
 
 ## Seguridad
 
-### Lo que hace esta Skill
+### Lo que hace el MCP
+
+- Guarda `BRAVE_API_KEY` solo en Variables de Railway
+- El modelo y Gallery nunca reciben la key
+- No registra la key en `start.mjs`
+
+### Lo que hace la Skill JS
 
 - Usa el mecanismo oficial de secrets de Gallery (`require-secret` + segundo argumento de la función)
 - Envía el token solo a `https://api.search.brave.com` como `X-Subscription-Token`
@@ -228,6 +333,7 @@ Precauciones prácticas:
 - Trata una Skill de GitHub Pages como código que se ejecuta con tu API key
 - Restringe o rota la key de Brave si sospechas que se instaló otra Skill remota
 - Prefiere importar desde una URL de Pages que controlas, después de revisar `scripts/`
+- Prefiere el MCP de Railway: la key no sale del servidor
 
 Esta Skill no exfiltra el secret. No puede impedir que *otra* Skill remota lo haga mientras #949 siga abierto.
 
@@ -235,29 +341,41 @@ Esta Skill no exfiltra el secret. No puede impedir que *otra* Skill remota lo ha
 
 | Síntoma | Qué revisar |
 | --- | --- |
+| Gallery no conecta al MCP | La URL debe terminar en `/mcp`, ser `https://`, y `/ping` debe devolver pong. No uses `/sse`. |
+| Railway arranca y el healthcheck falla | Confirma `BRAVE_API_KEY`. Sin ella `start.mjs` sale con error. El proceso debe escuchar `0.0.0.0:$PORT`. |
+| 403 invalid Origin | Un cliente de navegador envió `Origin` no permitido. Gallery (OkHttp) no envía Origin. No hace falta `BRAVE_MCP_ALLOWED_ORIGINS` para la app. |
+| HTTP 401 / 403 de Brave | Regenera `BRAVE_API_KEY` en Railway Variables y redespliega. |
+| HTTP 429 | Límite de ritmo de Brave. Espera y reintenta. |
 | Gallery no puede parsear `SKILL.md` | Abre `.../SKILL.md` en el navegador. Debes ver Markdown crudo que empieza por `---`. Si es HTML, falta `.nojekyll` o Pages está procesando Jekyll. |
 | Falla «Load skill from URL» | Usa la URL de carpeta de Pages, no github.com ni raw.githubusercontent.com. Debe apuntar a la carpeta de la Skill. |
 | No aparece el diálogo de secret | Confirma `require-secret: true` bajo `metadata:` en `SKILL.md`. Vuelve a añadir la Skill si cambiaste el frontmatter. |
-| HTTP 401 / 403 / 422 token inválido | Regenera la key de Brave y edita el secret en Skill Manager. No la pegues en el chat. |
-| HTTP 429 | Límite de ritmo. Espera y reintenta. |
-| Timeout | Red débil, o Brave tardó más de 20 s. Reintenta. |
-| Cero resultados | No inventes hits. Amplía o reformula `query`. |
-| CORS / Failed to fetch | La API de Brave no es amigable con CORS en el navegador. Confirma permiso de red. Importar en local no evita CORS. No uses un proxy CORS público que reciba tu API key. |
+| CORS / Failed to fetch (Skill JS) | Usa el MCP de Railway. Importar la Skill en local no evita CORS. No uses un proxy CORS público que reciba tu API key. |
 | Gemma nunca llama a la Skill | La `description` del YAML es lo primero que ve Gemma. Mantén la Skill activada. Pide hechos actuales, docs o un concepto de programación poco seguro. |
 | Gemma busca hasta lo trivial | El prompt de agente de Gallery carga Skills con facilidad. `SKILL.md` le dice que no llame a `run_js` cuando el conocimiento interno basta. |
 
 ## Pruebas de desarrollo
 
-Desde la raíz del repositorio (Node.js 18+):
+Desde la raíz del repositorio (Node.js 20+):
 
 ```bash
-node --test tests/*.test.js
+npm test
 ```
 
-Las pruebas simulan `fetch`. No necesitan una API key de Brave y comprueban que el secret de prueba nunca aparece en el JSON devuelto.
+Las pruebas de la Skill JS simulan `fetch`. No necesitan una API key de Brave y comprueban que el secret de prueba nunca aparece en el JSON devuelto. Las pruebas del runtime de Railway comprueban el mapeo de `PORT` y que el paquete oficial de Brave está resuelto.
+
+Arranque local (necesita `BRAVE_API_KEY`):
+
+```bash
+export BRAVE_API_KEY=YOUR_KEY
+export PORT=8080
+npm start
+curl -sS http://127.0.0.1:8080/ping
+```
 
 ## Referencias
 
+- [Railway: Build and Deploy Your Own MCP Server](https://docs.railway.com/guides/mcp-server)
+- [Brave Search MCP Server](https://github.com/brave/brave-search-mcp-server)
 - [AI Edge Gallery Agent Skills](https://github.com/google-ai-edge/gallery/blob/main/skills/README.md)
 - [Brave Search API](https://api.search.brave.com/)
 - [Brave search skills](https://github.com/brave/brave-search-skills)
