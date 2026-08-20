@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>web-search</title>
+    <script src="brave-search.js"></script>
+  </head>
+  <body>
+    <script>
+      /**
+       * Headless AI Edge Gallery entry point.
+       * Gallery injects the Brave subscription token as the second argument.
+       * Never print, return, or put that token in the model prompt.
+       */
+      window['ai_edge_gallery_get_result'] = async (data, secret) => {
+        if (!window.BraveWebSearch || typeof BraveWebSearch.handleGalleryRequest !== 'function') {
+          return JSON.stringify({
+            error: 'The web-search script failed to load. Check that scripts/brave-search.js is hosted next to index.html.',
+          });
+        }
+        return BraveWebSearch.handleGalleryRequest(data, secret);
+      };
+    </script>
+  </body>
+</html>
